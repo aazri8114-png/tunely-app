@@ -1,0 +1,2 @@
+rootProject.name = 'Tunely'
+include ':app'
