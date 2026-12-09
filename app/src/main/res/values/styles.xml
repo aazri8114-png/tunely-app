@@ -1,0 +1,1 @@
+<resources><style name="Theme.Tunely" parent="android:style/Theme.Material.NoActionBar"><item name="android:fontFamily">sans</item><item name="android:statusBarColor">#080B0D</item><item name="android:navigationBarColor">#080B0D</item><item name="android:windowLightStatusBar">false</item></style></resources>
