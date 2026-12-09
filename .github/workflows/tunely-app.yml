@@ -1,0 +1,703 @@
+name: Tunely App (build)
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: repo
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+      - name: Ambil kode Metrolist (rilis terbaru)
+        run: |
+          URL=https://github.com/MetrolistGroup/Metrolist.git
+          TAG=$(curl -fsSL https://api.github.com/repos/MetrolistGroup/Metrolist/releases/latest | python3 -c "import sys,json;print(json.load(sys.stdin)['tag_name'])" 2>/dev/null || true)
+          echo "Tag rilis terbaru: ${TAG:-tidak ditemukan, pakai main}"
+          if [ -n "$TAG" ]; then
+            git clone --depth 1 --branch "$TAG" "$URL" src || { rm -rf src; git clone --depth 1 "$URL" src; }
+          else
+            git clone --depth 1 "$URL" src
+          fi
+          cd src
+          git submodule update --init --recursive
+          git log -1 --format="Commit: %h %s"
+      - name: Siapkan Android SDK dan kunci tanda tangan
+        run: |
+          SM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SM" ]; then
+            yes | "$SM" --licenses > /dev/null || true
+            "$SM" "platforms;android-37.1" || echo "platform 37.1 tidak dipasang manual, Gradle akan mencoba sendiri"
+          fi
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -keystore "$HOME/.android/debug.keystore" -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          cp "$HOME/.android/debug.keystore" src/androidApp/persistent-debug.keystore
+          cp "$HOME/.android/debug.keystore" src/persistent-debug.keystore
+      - name: Salin gambar Tunely
+        run: |
+          R=repo/assets-tunely
+          [ -f "$R/tunely_logo.png" ] || R=repo
+          echo "Gambar dibaca dari: $R"
+          for f in tunely_logo.png azri_avatar.jpg tunely_icon_fg.png; do
+            [ -f "$R/$f" ] || { echo "GAGAL: file $f belum ada di repository (upload ke folder utama atau assets-tunely)"; exit 1; }
+          done
+          mkdir -p src/shared/src/commonMain/composeResources/drawable src/androidApp/src/main/res/drawable-nodpi
+          cp "$R/tunely_logo.png" "$R/azri_avatar.jpg" src/shared/src/commonMain/composeResources/drawable/
+          cp "$R/tunely_icon_fg.png" src/androidApp/src/main/res/drawable-nodpi/
+          cat > src/androidApp/src/main/res/drawable/ic_launcher_foreground.xml <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <inset xmlns:android="http://schemas.android.com/apk/res/android"
+              android:drawable="@drawable/tunely_icon_fg"
+              android:inset="10%" />
+          XML
+          cat > src/androidApp/src/main/res/drawable/ic_launcher_monochrome.xml <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <inset xmlns:android="http://schemas.android.com/apk/res/android"
+              android:drawable="@drawable/tunely_icon_fg"
+              android:inset="10%" />
+          XML
+          cat > src/androidApp/src/main/res/drawable/app_icon_original_background.xml <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="#EDECEA" />
+          </shape>
+          XML
+      - name: Tulis layar Tentang, ikon, dan tema iOS
+        run: |
+          D=src/androidApp/src/main/kotlin/com/metrolist/android/ui
+          cat > $D/screens/settings/TunelyAboutScreen.kt <<'KT'
+          package com.metrolist.android.ui.screens.settings
+
+          import androidx.compose.foundation.BorderStroke
+          import androidx.compose.foundation.Image
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.border
+          import androidx.compose.foundation.clickable
+          import androidx.compose.foundation.isSystemInDarkTheme
+          import androidx.compose.foundation.layout.Box
+          import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.layout.ColumnScope
+          import androidx.compose.foundation.layout.Row
+          import androidx.compose.foundation.layout.Spacer
+          import androidx.compose.foundation.layout.fillMaxSize
+          import androidx.compose.foundation.layout.fillMaxWidth
+          import androidx.compose.foundation.layout.height
+          import androidx.compose.foundation.layout.padding
+          import androidx.compose.foundation.layout.size
+          import androidx.compose.foundation.layout.width
+          import androidx.compose.foundation.rememberScrollState
+          import androidx.compose.foundation.shape.CircleShape
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.foundation.verticalScroll
+          import androidx.compose.material3.Icon
+          import androidx.compose.material3.MaterialTheme
+          import androidx.compose.material3.Surface
+          import androidx.compose.material3.Text
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.mutableIntStateOf
+          import androidx.compose.runtime.remember
+          import androidx.compose.runtime.setValue
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.graphics.Brush
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.layout.ContentScale
+          import androidx.compose.ui.platform.LocalUriHandler
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.text.style.TextAlign
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import com.metrolist.android.BuildConfig
+          import com.metrolist.android.LocalMiniPlayerBottomInset
+          import com.metrolist.shared.generated.resources.Res
+          import com.metrolist.shared.generated.resources.azri_avatar
+          import com.metrolist.shared.generated.resources.tunely_ic_cafe
+          import com.metrolist.shared.generated.resources.tunely_ic_chevron
+          import com.metrolist.shared.generated.resources.tunely_ic_group
+          import com.metrolist.shared.generated.resources.tunely_ic_music
+          import com.metrolist.shared.generated.resources.tunely_ic_send
+          import com.metrolist.shared.generated.resources.tunely_logo
+          import org.jetbrains.compose.resources.DrawableResource
+          import org.jetbrains.compose.resources.painterResource
+          import java.net.URLEncoder
+
+          @Composable
+          fun AndroidAboutScreen(
+              onNavigateBack: () -> Unit,
+              onDevtoolsUnlocked: () -> Unit = {},
+          ) {
+              TunelyAboutScreen(onDevtoolsUnlocked = onDevtoolsUnlocked)
+          }
+
+          @Composable
+          private fun TunelyAboutScreen(onDevtoolsUnlocked: () -> Unit) {
+              val uriHandler = LocalUriHandler.current
+              val miniPlayerInset = LocalMiniPlayerBottomInset.current
+              val dark = isSystemInDarkTheme()
+              val colors = MaterialTheme.colorScheme
+              var versionTaps by remember { mutableIntStateOf(0) }
+              val rim = Brush.linearGradient(
+                  listOf(
+                      Color.White.copy(alpha = if (dark) 0.32f else 0.95f),
+                      Color.White.copy(alpha = 0.04f),
+                  ),
+              )
+              val treatText = "Halo kak, aku mau traktir kamu makanan/minuman (dari aplikasi Tunely)"
+              val treatUrl = "https://wa.me/62895629156497?text=" + URLEncoder.encode(treatText, "UTF-8").replace("+", "%20")
+
+              Box(
+                  modifier = Modifier
+                      .fillMaxSize()
+                      .background(
+                          Brush.verticalGradient(
+                              listOf(colors.primary.copy(alpha = 0.24f), colors.surface, colors.surface),
+                          ),
+                      ),
+              ) {
+                  Column(
+                      modifier = Modifier
+                          .fillMaxSize()
+                          .verticalScroll(rememberScrollState())
+                          .padding(horizontal = 20.dp),
+                      horizontalAlignment = Alignment.CenterHorizontally,
+                  ) {
+                      Spacer(Modifier.height(36.dp))
+                      Image(
+                          painter = painterResource(Res.drawable.tunely_logo),
+                          contentDescription = "Logo Tunely",
+                          contentScale = ContentScale.Crop,
+                          modifier = Modifier
+                              .size(136.dp)
+                              .clip(RoundedCornerShape(32.dp))
+                              .border(1.dp, rim, RoundedCornerShape(32.dp)),
+                      )
+                      Spacer(Modifier.height(16.dp))
+                      Text(
+                          text = "Tunely",
+                          color = colors.onSurface,
+                          fontSize = 34.sp,
+                          fontWeight = FontWeight.Bold,
+                      )
+                      Text(
+                          text = "Versi " + BuildConfig.VERSION_NAME,
+                          color = colors.onSurfaceVariant,
+                          fontSize = 14.sp,
+                          modifier = Modifier
+                              .clip(RoundedCornerShape(12.dp))
+                              .clickable {
+                                  versionTaps += 1
+                                  if (versionTaps >= 7) {
+                                      versionTaps = 0
+                                      onDevtoolsUnlocked()
+                                  }
+                              }
+                              .padding(horizontal = 12.dp, vertical = 4.dp),
+                      )
+                      Spacer(Modifier.height(24.dp))
+
+                      GlassCard(rim) {
+                          Text("Pengembang", color = colors.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                          Spacer(Modifier.height(12.dp))
+                          Row(verticalAlignment = Alignment.CenterVertically) {
+                              Image(
+                                  painter = painterResource(Res.drawable.azri_avatar),
+                                  contentDescription = "Foto pengembang",
+                                  contentScale = ContentScale.Crop,
+                                  modifier = Modifier
+                                      .size(76.dp)
+                                      .clip(CircleShape)
+                                      .border(2.dp, rim, CircleShape),
+                              )
+                              Spacer(Modifier.width(16.dp))
+                              Column {
+                                  Text("azrisukamieayam", color = colors.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                                  Text("Pengembang Tunely", color = colors.onSurfaceVariant, fontSize = 14.sp)
+                              }
+                          }
+                      }
+                      Spacer(Modifier.height(16.dp))
+
+                      GlassCard(rim) {
+                          Text("Sosial media", color = colors.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                          Spacer(Modifier.height(8.dp))
+                          LinkRow(Res.drawable.tunely_ic_send, Color(0xFF2AABEE), "Telegram", "@nobledevelopment") {
+                              uriHandler.openUri("https://t.me/nobledevelopment")
+                          }
+                          LinkRow(Res.drawable.tunely_ic_music, Color(0xFFFF2D55), "TikTok", "realajriinii") {
+                              uriHandler.openUri("https://www.tiktok.com/@realajriinii")
+                          }
+                      }
+                      Spacer(Modifier.height(20.dp))
+
+                      Row(
+                          modifier = Modifier
+                              .fillMaxWidth()
+                              .clip(RoundedCornerShape(28.dp))
+                              .background(Brush.horizontalGradient(listOf(Color(0xFFFF9F0A), Color(0xFFFF375F))))
+                              .border(1.dp, rim, RoundedCornerShape(28.dp))
+                              .clickable { uriHandler.openUri(treatUrl) }
+                              .padding(vertical = 18.dp),
+                          horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+                          verticalAlignment = Alignment.CenterVertically,
+                      ) {
+                          Icon(
+                              painter = painterResource(Res.drawable.tunely_ic_cafe),
+                              contentDescription = null,
+                              tint = Color.White,
+                              modifier = Modifier.size(22.dp),
+                          )
+                          Spacer(Modifier.width(10.dp))
+                          Text(
+                              text = "Traktir Dev",
+                              color = Color.White,
+                              fontSize = 18.sp,
+                              fontWeight = FontWeight.Bold,
+                          )
+                      }
+                      Spacer(Modifier.height(8.dp))
+                      Text(
+                          text = "Traktir dev makanan atau minuman, langsung lewat WhatsApp.",
+                          color = colors.onSurfaceVariant,
+                          fontSize = 12.sp,
+                          textAlign = TextAlign.Center,
+                      )
+                      Spacer(Modifier.height(24.dp))
+
+                      GlassCard(rim) {
+                          Text("Dikembangkan oleh", color = colors.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                          Spacer(Modifier.height(12.dp))
+                          Row(verticalAlignment = Alignment.CenterVertically) {
+                              Box(
+                                  modifier = Modifier
+                                      .size(44.dp)
+                                      .clip(RoundedCornerShape(12.dp))
+                                      .background(Color(0xFF8E8E93)),
+                                  contentAlignment = Alignment.Center,
+                              ) {
+                                  Icon(
+                                      painter = painterResource(Res.drawable.tunely_ic_group),
+                                      contentDescription = null,
+                                      tint = Color.White,
+                                      modifier = Modifier.size(24.dp),
+                                  )
+                              }
+                              Spacer(Modifier.width(14.dp))
+                              Column {
+                                  Text("Tim Metrolist dan Noble Team", color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                                  Text("Berlisensi GPL-3.0", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                              }
+                          }
+                      }
+                      Spacer(Modifier.height(miniPlayerInset + 32.dp))
+                  }
+              }
+          }
+
+          @Composable
+          private fun GlassCard(
+              rim: Brush,
+              content: @Composable ColumnScope.() -> Unit,
+          ) {
+              Surface(
+                  modifier = Modifier.fillMaxWidth(),
+                  shape = RoundedCornerShape(28.dp),
+                  color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+                  border = BorderStroke(1.dp, rim),
+              ) {
+                  Column(modifier = Modifier.padding(20.dp), content = content)
+              }
+          }
+
+          @Composable
+          private fun LinkRow(
+              icon: DrawableResource,
+              tile: Color,
+              title: String,
+              subtitle: String,
+              onClick: () -> Unit,
+          ) {
+              val colors = MaterialTheme.colorScheme
+              Row(
+                  modifier = Modifier
+                      .fillMaxWidth()
+                      .clip(RoundedCornerShape(18.dp))
+                      .clickable(onClick = onClick)
+                      .padding(vertical = 10.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+              ) {
+                  Box(
+                      modifier = Modifier
+                          .size(44.dp)
+                          .clip(RoundedCornerShape(12.dp))
+                          .background(tile),
+                      contentAlignment = Alignment.Center,
+                  ) {
+                      Icon(
+                          painter = painterResource(icon),
+                          contentDescription = null,
+                          tint = Color.White,
+                          modifier = Modifier.size(24.dp),
+                      )
+                  }
+                  Spacer(Modifier.width(14.dp))
+                  Column(modifier = Modifier.weight(1f)) {
+                      Text(title, color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                      Text(subtitle, color = colors.onSurfaceVariant, fontSize = 13.sp)
+                  }
+                  Icon(
+                      painter = painterResource(Res.drawable.tunely_ic_chevron),
+                      contentDescription = null,
+                      tint = colors.onSurfaceVariant,
+                      modifier = Modifier.size(22.dp),
+                  )
+              }
+          }
+          KT
+          cat > $D/theme/IosColors.kt <<'KT'
+          package com.metrolist.android.ui.theme
+
+          import androidx.compose.material3.ColorScheme
+          import androidx.compose.ui.graphics.Color
+
+          /** Palet warna bergaya iOS: abu-abu sistem, aksen merah muda ala Apple Music dan biru. */
+          fun ColorScheme.tunelyIos(dark: Boolean): ColorScheme =
+              if (dark) {
+                  copy(
+                      primary = Color(0xFFFF375F),
+                      onPrimary = Color(0xFFFFFFFF),
+                      primaryContainer = Color(0xFF4A1020),
+                      onPrimaryContainer = Color(0xFFFFD9E0),
+                      secondary = Color(0xFF64D2FF),
+                      onSecondary = Color(0xFF00344A),
+                      secondaryContainer = Color(0xFF2C2C2E),
+                      onSecondaryContainer = Color(0xFFFFFFFF),
+                      tertiary = Color(0xFF0A84FF),
+                      onTertiary = Color(0xFFFFFFFF),
+                      tertiaryContainer = Color(0xFF0A3A6B),
+                      onTertiaryContainer = Color(0xFFD6E8FF),
+                      background = Color(0xFF000000),
+                      onBackground = Color(0xFFFFFFFF),
+                      surface = Color(0xFF000000),
+                      onSurface = Color(0xFFFFFFFF),
+                      surfaceVariant = Color(0xFF2C2C2E),
+                      onSurfaceVariant = Color(0xFFAEAEB2),
+                      surfaceTint = Color(0xFFFF375F),
+                      outline = Color(0xFF48484A),
+                      outlineVariant = Color(0xFF38383A),
+                      surfaceDim = Color(0xFF000000),
+                      surfaceBright = Color(0xFF3A3A3C),
+                      surfaceContainerLowest = Color(0xFF000000),
+                      surfaceContainerLow = Color(0xFF0B0B0C),
+                      surfaceContainer = Color(0xFF1C1C1E),
+                      surfaceContainerHigh = Color(0xFF2C2C2E),
+                      surfaceContainerHighest = Color(0xFF3A3A3C),
+                  )
+              } else {
+                  copy(
+                      primary = Color(0xFFFF2D55),
+                      onPrimary = Color(0xFFFFFFFF),
+                      primaryContainer = Color(0xFFFFD9E0),
+                      onPrimaryContainer = Color(0xFF4A0A1A),
+                      secondary = Color(0xFF32ADE6),
+                      onSecondary = Color(0xFFFFFFFF),
+                      secondaryContainer = Color(0xFFE5E5EA),
+                      onSecondaryContainer = Color(0xFF000000),
+                      tertiary = Color(0xFF007AFF),
+                      onTertiary = Color(0xFFFFFFFF),
+                      tertiaryContainer = Color(0xFFD6E8FF),
+                      onTertiaryContainer = Color(0xFF00305F),
+                      background = Color(0xFFF2F2F7),
+                      onBackground = Color(0xFF000000),
+                      surface = Color(0xFFF2F2F7),
+                      onSurface = Color(0xFF000000),
+                      surfaceVariant = Color(0xFFE5E5EA),
+                      onSurfaceVariant = Color(0xFF6C6C70),
+                      surfaceTint = Color(0xFFFF2D55),
+                      outline = Color(0xFFC7C7CC),
+                      outlineVariant = Color(0xFFD1D1D6),
+                      surfaceDim = Color(0xFFE5E5EA),
+                      surfaceBright = Color(0xFFFFFFFF),
+                      surfaceContainerLowest = Color(0xFFFFFFFF),
+                      surfaceContainerLow = Color(0xFFFAFAFC),
+                      surfaceContainer = Color(0xFFFFFFFF),
+                      surfaceContainerHigh = Color(0xFFEFEFF4),
+                      surfaceContainerHighest = Color(0xFFE5E5EA),
+                  )
+              }
+          KT
+          cat > $D/component/TunelyIosParts.kt <<'KT'
+          package com.metrolist.android.ui.component
+
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.graphics.vector.ImageVector
+
+          private val tunelyTilePalette =
+              listOf(
+                  Color(0xFF0A84FF),
+                  Color(0xFF30D158),
+                  Color(0xFFFF9F0A),
+                  Color(0xFFFF375F),
+                  Color(0xFFBF5AF2),
+                  Color(0xFF64D2FF),
+                  Color(0xFF5E5CE6),
+                  Color(0xFFFF453A),
+              )
+
+          /** Warna kotak ikon ala menu Pengaturan iOS, stabil untuk tiap ikon. */
+          internal fun tunelyTileColor(icon: ImageVector?): Color {
+              val h = icon?.hashCode() ?: 0
+              return tunelyTilePalette[(h and 0x7fffffff) % tunelyTilePalette.size]
+          }
+          KT
+          cat > src/shared/src/commonMain/kotlin/com/metrolist/shared/ui/components/ExpressiveSwitch.kt <<'KT'
+          package com.metrolist.shared.ui.components
+
+          import androidx.compose.material3.Switch
+          import androidx.compose.material3.SwitchDefaults
+          import androidx.compose.runtime.Composable
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.graphics.Color
+          import com.metrolist.shared.ui.haptics.rememberMetrolistHaptics
+
+          /** Saklar bergaya iOS: lintasan hijau saat aktif, tombol putih tanpa ikon. */
+          @Composable
+          fun ExpressiveSwitch(
+              checked: Boolean,
+              onCheckedChange: ((Boolean) -> Unit)?,
+              modifier: Modifier = Modifier,
+              enabled: Boolean = true,
+          ) {
+              val haptics = rememberMetrolistHaptics()
+              Switch(
+                  checked = checked,
+                  onCheckedChange =
+                      onCheckedChange?.let { onChange ->
+                          { value ->
+                              haptics.toggle(value)
+                              onChange(value)
+                          }
+                      },
+                  modifier = modifier,
+                  enabled = enabled,
+                  colors =
+                      SwitchDefaults.colors(
+                          checkedThumbColor = Color.White,
+                          checkedTrackColor = Color(0xFF34C759),
+                          checkedBorderColor = Color.Transparent,
+                          uncheckedThumbColor = Color.White,
+                          uncheckedTrackColor = Color(0xFF787880).copy(alpha = 0.40f),
+                          uncheckedBorderColor = Color.Transparent,
+                      ),
+              )
+          }
+          KT
+          cat > src/shared/src/commonMain/composeResources/drawable/tunely_ic_cafe.xml <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFFFF"
+                  android:pathData="M20,3L4,3v10c0,2.21 1.79,4 4,4h6c2.21,0 4,-1.79 4,-4v-3h2c1.11,0 2,-0.9 2,-2L22,5c0,-1.11 -0.89,-2 -2,-2zM20,8h-2L18,5h2v3zM4,19h16v2L4,21z" />
+          </vector>
+          XML
+          cat > src/shared/src/commonMain/composeResources/drawable/tunely_ic_chevron.xml <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFFFF"
+                  android:pathData="M10,6L8.59,7.41 13.17,12l-4.58,4.59L10,18l6,-6z" />
+          </vector>
+          XML
+          cat > src/shared/src/commonMain/composeResources/drawable/tunely_ic_group.xml <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFFFF"
+                  android:pathData="M16,11c1.66,0 2.99,-1.34 2.99,-3S17.66,5 16,5c-1.66,0 -3,1.34 -3,3s1.34,3 3,3zM8,11c1.66,0 2.99,-1.34 2.99,-3S9.66,5 8,5C6.34,5 5,6.34 5,8s1.34,3 3,3zM8,13c-2.33,0 -7,1.17 -7,3.5L1,19h14v-2.5c0,-2.33 -4.67,-3.5 -7,-3.5zM16,13c-0.29,0 -0.62,0.02 -0.97,0.05 1.16,0.84 1.97,1.97 1.97,3.45L17,19h6v-2.5c0,-2.33 -4.67,-3.5 -7,-3.5z" />
+          </vector>
+          XML
+          cat > src/shared/src/commonMain/composeResources/drawable/tunely_ic_music.xml <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFFFF"
+                  android:pathData="M12,3v10.55c-0.59,-0.34 -1.27,-0.55 -2,-0.55 -2.21,0 -4,1.79 -4,4s1.79,4 4,4 4,-1.79 4,-4V7h4V3h-6z" />
+          </vector>
+          XML
+          cat > src/shared/src/commonMain/composeResources/drawable/tunely_ic_send.xml <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFFFF"
+                  android:pathData="M2.01,21L23,12 2.01,3 2,10l15,2 -15,2z" />
+          </vector>
+          XML
+      - name: Pasang font Inter (gaya iOS, dilewati jika gagal)
+        run: |
+          RES=src/androidApp/src/main/res/font
+          mkdir -p "$RES"
+          good() { [ -s "$1" ] && [ "$(wc -c < "$1")" -gt 50000 ] && case "$(head -c4 "$1" | od -An -tx1 | tr -d ' \n')" in 4f54544f|00010000) return 0;; esac; return 1; }
+          ok=1
+          for w in Regular Medium SemiBold Bold; do
+            l=$(echo "$w" | tr 'A-Z' 'a-z'); f="$RES/inter_$l.otf"; got=0
+            for u in "https://rsms.me/inter/font-files/Inter-$w.otf" "https://github.com/rsms/inter/raw/v3.19/docs/font-files/Inter-$w.otf"; do
+              if curl -fsSL --retry 2 -o "$f" "$u" && good "$f"; then got=1; break; fi
+            done
+            if [ "$got" != "1" ]; then ok=0; break; fi
+          done
+          if [ "$ok" = "1" ]; then
+            cat > src/androidApp/src/main/kotlin/com/metrolist/android/ui/theme/IosFont.kt <<'KT'
+          package com.metrolist.android.ui.theme
+
+          import androidx.compose.ui.text.font.Font
+          import androidx.compose.ui.text.font.FontFamily
+          import androidx.compose.ui.text.font.FontWeight
+          import com.metrolist.android.R
+
+          val tunelyFontFamily: FontFamily =
+              FontFamily(
+                  Font(R.font.inter_regular, FontWeight.Normal),
+                  Font(R.font.inter_medium, FontWeight.Medium),
+                  Font(R.font.inter_semibold, FontWeight.SemiBold),
+                  Font(R.font.inter_bold, FontWeight.Bold),
+              )
+          KT
+            sed -i 's/FontFamily[.]Default/tunelyFontFamily/g' src/androidApp/src/main/kotlin/com/metrolist/android/ui/theme/Type.kt
+            echo "Font Inter terpasang"
+          else
+            rm -rf "$RES"
+            echo "Font Inter dilewati (unduhan gagal), app memakai font bawaan"
+          fi
+      - name: Terapkan perubahan Tunely
+        run: |
+          cd src
+          python3 - <<'PY'
+          import re, glob, sys
+          def rd(p): return open(p, encoding='utf-8').read()
+          def wr(p, s): open(p, 'w', encoding='utf-8').write(s)
+          def sub1(p, old, new):
+              s = rd(p)
+              if old not in s:
+                  sys.exit('GAGAL: teks tidak ditemukan di ' + p + ' -> ' + old[:100])
+              wr(p, s.replace(old, new, 1))
+          A = 'androidApp/'
+          G = A + 'build.gradle.kts'
+          sub1(G, 'manifestPlaceholders["appLabel"] = "Metrolist KMP Debug"', 'manifestPlaceholders["appLabel"] = "Tunely"')
+          sub1(G, 'manifestPlaceholders["appLabel"] = "Metrolist"', 'manifestPlaceholders["appLabel"] = "Tunely"')
+          pat = re.compile(r'(<string\s+name="([^"]+)"[^>]*>)(.*?)(</string>)', re.S)
+          def fix(m):
+              n, v = m.group(2), m.group(3)
+              if n.startswith('credits_') or n == 'account_menu_license' or any(k in v for k in ('http', 'github', 'MetrolistGroup')):
+                  return m.group(0)
+              return m.group(1) + v.replace('Metrolist', 'Tunely') + m.group(4)
+          n_files = 0
+          for p in glob.glob('shared/src/commonMain/composeResources/values*/*.xml'):
+              s = rd(p)
+              t = pat.sub(fix, s)
+              if t != s:
+                  wr(p, t)
+                  n_files += 1
+          print('file string diganti nama:', n_files)
+          S = 'shared/src/commonMain/kotlin/com/metrolist/shared/settings/Settings.kt'
+          for old, new in [
+              ('var floatingNavBar by preference(FloatingNavBarKey, false)', 'var floatingNavBar by preference(FloatingNavBarKey, true)'),
+              ('var floatingTopBar by preference(FloatingTopBarKey, false)', 'var floatingTopBar by preference(FloatingTopBarKey, true)'),
+              ('var floatingSearch by preference(false)', 'var floatingSearch by preference(true)'),
+              ('var miniPlayerBackgroundStyle by preference("DEFAULT")', 'var miniPlayerBackgroundStyle by preference("BLURRED_ARTWORK")'),
+              ('var playerBackgroundStyle by preference(PlayerBackgroundStyle.SOLID)', 'var playerBackgroundStyle by preference(PlayerBackgroundStyle.LIQUID)'),
+              ('var miniPlayerType by preference(MiniPlayerType.EXPRESSIVE)', 'var miniPlayerType by preference(MiniPlayerType.MODERN)'),
+              ('var sliderStyle by preference(SliderStyle.DEFAULT)', 'var sliderStyle by preference(SliderStyle.SLIM)'),
+          ]:
+              sub1(S, old, new)
+          T = A + 'src/main/kotlin/com/metrolist/android/ui/theme/Theme.kt'
+          sub1(T, '    val colorScheme =\n        remember(baseColorScheme, pureBlack, darkTheme) {', '    val colorSchemePre =\n        remember(baseColorScheme, pureBlack, darkTheme) {')
+          sub1(T, '    val motionScheme = remember { MotionScheme.expressive() }', '    val colorScheme = remember(colorSchemePre, darkTheme) { colorSchemePre.tunelyIos(darkTheme) }\n\n    val motionScheme = remember { MotionScheme.expressive() }')
+          SH = 'shared/src/commonMain/kotlin/com/metrolist/shared/ui/theme/Shapes.kt'
+          for old, new in [
+              ('extraSmall = RoundedCornerShape(16.dp)', 'extraSmall = RoundedCornerShape(8.dp)'),
+              ('small = RoundedCornerShape(20.dp)', 'small = RoundedCornerShape(10.dp)'),
+              ('medium = RoundedCornerShape(24.dp)', 'medium = RoundedCornerShape(14.dp)'),
+              ('large = RoundedCornerShape(28.dp)', 'large = RoundedCornerShape(18.dp)'),
+              ('extraLarge = RoundedCornerShape(32.dp)', 'extraLarge = RoundedCornerShape(24.dp)'),
+              ('val CardShape = RoundedCornerShape(20.dp)', 'val CardShape = RoundedCornerShape(14.dp)'),
+              ('val BottomSheetShape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)', 'val BottomSheetShape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)'),
+              ('val AlbumArtShape get() = RoundedCornerShape(uiEnhanced(16.dp, 32.dp))', 'val AlbumArtShape get() = RoundedCornerShape(uiEnhanced(10.dp, 16.dp))'),
+          ]:
+              sub1(SH, old, new)
+          sub1(A + 'src/main/kotlin/com/metrolist/android/ui/screens/settings/AboutScreen.kt', 'fun AndroidAboutScreen(', 'internal fun AndroidMetrolistAboutScreen(')
+          M = A + 'src/main/AndroidManifest.xml'
+          wr(M, re.sub(r'@mipmap/ic_launcher_[a-z_]+', '@mipmap/ic_launcher', rd(M)))
+          SEC = 'shared/src/commonMain/kotlin/com/metrolist/shared/ui/components/HomeComponents.kt'
+          sub1(SEC, '                style = titleStyle,\n                maxLines = 2,\n                overflow = TextOverflow.Ellipsis,\n                color = MaterialTheme.colorScheme.primary,', '                style = titleStyle,\n                fontWeight = FontWeight.Bold,\n                maxLines = 2,\n                overflow = TextOverflow.Ellipsis,\n                color = MaterialTheme.colorScheme.onSurface,')
+          NAV = 'shared/src/commonMain/kotlin/com/metrolist/shared/ui/navigation/FloatingNavigationBar.kt'
+          RIM = 'border = BorderStroke(0.8.dp, Brush.linearGradient(listOf(Color.White.copy(alpha = 0.30f), Color.White.copy(alpha = 0.05f)))),\n'
+          sub1(NAV, '            color = MaterialTheme.colorScheme.surfaceContainer,\n            contentColor = MaterialTheme.colorScheme.onSurface,\n            shadowElevation = FloatingBarShadow,\n        ) {', '            color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.86f),\n            contentColor = MaterialTheme.colorScheme.onSurface,\n            shadowElevation = FloatingBarShadow,\n            ' + RIM + '        ) {')
+          sub1(NAV, '                color = container,\n                contentColor = content,\n                shadowElevation = FloatingBarShadow,\n            ) {', '                color = container.copy(alpha = 0.86f),\n                contentColor = content,\n                shadowElevation = FloatingBarShadow,\n                ' + RIM + '            ) {')
+          sub1(NAV, 'if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0f),', 'if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.primary.copy(alpha = 0f),')
+          sub1(NAV, 'if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,', 'if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,')
+          wr(NAV, rd(NAV).replace('\nimport ', '\nimport androidx.compose.foundation.BorderStroke\nimport androidx.compose.ui.graphics.Brush\nimport androidx.compose.ui.graphics.Color\nimport ', 1))
+          GR = A + 'src/main/kotlin/com/metrolist/android/ui/component/Material3SettingsGroup.kt'
+          sub1(GR, 'color = MaterialTheme.colorScheme.primary,', 'color = MaterialTheme.colorScheme.onSurfaceVariant,')
+          sub1(GR, 'text = it,', 'text = it.uppercase(),')
+          sub1(GR, 'verticalArrangement = Arrangement.spacedBy(4.dp),', 'verticalArrangement = Arrangement.spacedBy(1.dp),')
+          sub1(GR, 'modifier = Modifier.size(32.dp),\n                contentAlignment = Alignment.Center,', 'modifier = Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)).background(tunelyTileColor(item.icon).copy(alpha = if (item.enabled) 1f else 0.4f)),\n                contentAlignment = Alignment.Center,')
+          sub1(GR, '                            MaterialTheme.colorScheme.onSurfaceVariant\n                        },\n                    modifier = Modifier.size(24.dp),', '                            Color.White\n                        },\n                    modifier = Modifier.size(18.dp),')
+          SU = 'shared/src/commonMain/kotlin/com/metrolist/shared/ui/utils/ShapeUtils.kt'
+          sub1(SU, '    outer: Dp = 20.dp,\n    inner: Dp = 5.dp,', '    outer: Dp = 16.dp,\n    inner: Dp = 2.dp,')
+          print('semua perubahan kode berhasil')
+          PY
+      - name: Build APK
+        run: |
+          cat > mirror.gradle <<'G'
+          def fix = { r ->
+            if (r instanceof MavenArtifactRepository && r.url.toString().contains('repo.maven.apache.org')) {
+              r.url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
+            }
+          }
+          allprojects {
+            buildscript { repositories.all(fix) }
+            repositories.all(fix)
+          }
+          G
+          cd src
+          chmod +x gradlew
+          ok=0
+          for i in 1 2 3; do
+            OPT=""
+            [ "$i" = "2" ] && OPT="-I ../mirror.gradle"
+            if ./gradlew $OPT --no-daemon :androidApp:assembleDebug; then ok=1; break; fi
+            echo "Percobaan $i gagal. Menunggu 40 detik..."
+            sleep 40
+          done
+          [ "$ok" = "1" ] || exit 1
+          find androidApp/build/outputs/apk -name "*.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tunely-apk
+          path: src/androidApp/build/outputs/apk/**/*.apk
